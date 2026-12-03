@@ -23,7 +23,10 @@ def _load_model():
 
         torch.set_num_threads(max(1, min(4, os.cpu_count() or 1)))
         _PROCESSOR = ChineseCLIPProcessor.from_pretrained(_MODEL_NAME)
-        _MODEL = ChineseCLIPModel.from_pretrained(_MODEL_NAME, use_safetensors=True)
+        try:
+            _MODEL = ChineseCLIPModel.from_pretrained(_MODEL_NAME, use_safetensors=True)
+        except Exception:
+            _MODEL = ChineseCLIPModel.from_pretrained(_MODEL_NAME)
         _MODEL.eval()
     return _MODEL, _PROCESSOR
 
