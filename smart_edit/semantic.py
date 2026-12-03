@@ -48,7 +48,10 @@ def score_sentences(
         return []
     import torch
 
-    model, processor = _load_model()
+    try:
+        model, processor = _load_model()
+    except Exception:
+        return []
     texts = [item["text"] for item in aligned]
     if not texts:
         return []
