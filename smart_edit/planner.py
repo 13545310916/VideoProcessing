@@ -29,6 +29,45 @@ def _compact_clips(analyses: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return compact
 
 
+def build_visual_queries(aligned: list[dict[str, Any]], api_key: str) -> list[str]:
+    """Translate narration sentences into short image-retrieval phrases."""
+    sentences = [item["text"] for item in aligned]
+    prompt = (
+        "把每句口播压缩成用于匹配视频画面的检索词。严格规则："
+        "1) 每条不超过10个汉字；2) 只写画面里能看见的主体+动作/场景；"
+        "3) 不要照抄原句，不要标点和语气词；4) 输出 JSON 字符串数组，长度与输入一致。\n"
+        "例：'刚到家的小布偶，第一件事竟然是……先探出半个脑袋' -> '小猫从航空箱探头'；"
+        "'可逗猫棒一甩，地板直接变它的主场' -> '小猫玩逗猫棒'。\n"
+        f"句子：{json.dumps(sentences, ensure_ascii=False)}"
+    )
+    try:
+        response = requests.post(
+            DEEPSEEK_URL,
+            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+            json={
+                "model": "deepseek-chat",
+                "messages": [
+                    {"role": "system", "content": "你只输出 JSON 字符串数组。"},
+                    {"role": "user", "content": prompt},
+                ],
+                "max_tokens": 600,
+                "temperature": 0.2,
+            },
+            timeout=90,
+        )
+        response.raise_for_status()
+        content = response.json()["choices"][0]["message"]["content"].strip()
+        match = re.search(r"\[.*\]", content, flags=re.S)
+        if not match:
+            return sentences
+        queries = json.loads(match.group(0))
+        if isinstance(queries, list) and len(queries) == len(sentences):
+            return [str(query) for query in queries]
+    except Exception:
+        pass
+    return sentences
+
+
 def _fallback_edl(aligned: list[dict[str, Any]], analyses: list[dict[str, Any]]) -> list[dict[str, Any]]:
     if not analyses:
         return []
@@ -116,3 +155,53 @@ def plan_edl(
         return cleaned or _fallback_edl(aligned, analyses)
     except Exception:
         return _fallback_edl(aligned, analyses)
+
+
+def plan_edl_semantic(
+    aligned: list[dict[str, Any]],
+    semantic_scores: list[dict[str, Any]],
+    analyses: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Build an EDL from CLIP similarity, with shot length following narration length."""
+    by_id = {item["id"]: item for item in analyses}
+    scores_by_index = {item["sentence_index"]: item["candidates"] for item in semantic_scores}
+    last_end: dict[str, float] = {}
+    shots = []
+
+    for index, item in enumerate(aligned):
+        duration = min(6.0, max(1.2, float(item.get("duration", 3.0))))
+        candidates = sorted(
+            scores_by_index.get(index, []), key=lambda c: c.get("score", 0), reverse=True
+        )
+        chosen = None
+        for candidate in candidates:
+            clip = by_id.get(candidate["clip"])
+            if not clip:
+                continue
+            if candidate["start"] + 0.2 >= last_end.get(clip["id"], 0.0):
+                chosen = candidate
+                break
+        if chosen is None and candidates:
+            chosen = candidates[0]
+        if chosen is None:
+            fallback = _fallback_edl([item], analyses)
+            if not fallback:
+                continue
+            chosen = fallback[0]
+
+        clip = by_id[chosen["clip"]]
+        start = max(float(chosen["start"]), last_end.get(clip["id"], 0.0))
+        if start + duration > clip["duration"]:
+            start = max(0.0, clip["duration"] - duration)
+        end = min(clip["duration"], start + duration)
+        last_end[clip["id"]] = end
+        shots.append(
+            {
+                "sentence_index": index,
+                "clip": clip["id"],
+                "start": round(start, 2),
+                "end": round(end, 2),
+                "reason": f"CLIP semantic score {chosen.get('score', 0):.3f}; shot follows narration length",
+            }
+        )
+    return shots

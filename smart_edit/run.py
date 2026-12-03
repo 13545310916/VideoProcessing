@@ -8,7 +8,7 @@ import os
 import tomllib
 from pathlib import Path
 
-from . import align, analyze, planner, renderer, self_eval
+from . import align, analyze, planner, renderer, semantic, self_eval
 
 
 def _config_key(name: str) -> str | None:
@@ -35,6 +35,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--vlm-model", default="gpt-4o-mini")
     parser.add_argument("--interval", type=float, default=2.0)
     parser.add_argument("--edl-file", type=Path, help="Reuse a saved EDL without calling DeepSeek")
+    parser.add_argument("--no-semantic", action="store_true", help="Disable Chinese CLIP semantic matching")
     return parser.parse_args()
 
 
@@ -79,7 +80,22 @@ def main() -> None:
     if args.edl_file and args.edl_file.exists():
         edl = json.loads(args.edl_file.read_text(encoding="utf-8"))
     else:
-        edl = planner.plan_edl(aligned, analyses, api_key)
+        edl = None
+        if not args.no_semantic and semantic.semantic_available():
+            print("   using Chinese CLIP semantic matching", flush=True)
+            queries = planner.build_visual_queries(aligned, api_key)
+            (work_dir / "visual_queries.json").write_text(
+                json.dumps(queries, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
+            proxy = [
+                {"index": item["index"], "text": query, "duration": item["duration"]}
+                for item, query in zip(aligned, queries)
+            ]
+            scores = semantic.score_sentences(proxy, analyses, work_dir)
+            if scores:
+                edl = planner.plan_edl_semantic(aligned, scores, analyses)
+        if edl is None:
+            edl = planner.plan_edl(aligned, analyses, api_key)
     (work_dir / "edl.json").write_text(
         json.dumps(edl, ensure_ascii=False, indent=2), encoding="utf-8"
     )

@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse
 
 from app.config import config
 from app.controllers.v1.base import new_router
-from smart_edit import align, analyze, planner, renderer, self_eval
+from smart_edit import align, analyze, planner, renderer, semantic, self_eval
 
 router = new_router()
 
@@ -60,7 +60,19 @@ def smart_edit_video(
     api_key = config.app.get("deepseek_api_key")
     if not api_key:
         return JSONResponse(status_code=400, content={"status": 400, "message": "DeepSeek API key missing"})
-    edl = planner.plan_edl(aligned, analyses, api_key)
+
+    edl = None
+    if semantic.semantic_available():
+        queries = planner.build_visual_queries(aligned, api_key)
+        proxy = [
+            {"index": item["index"], "text": query, "duration": item["duration"]}
+            for item, query in zip(aligned, queries)
+        ]
+        scores = semantic.score_sentences(proxy, analyses, job_dir)
+        if scores:
+            edl = planner.plan_edl_semantic(aligned, scores, analyses)
+    if edl is None:
+        edl = planner.plan_edl(aligned, analyses, api_key)
     (job_dir / "edl.json").write_text(
         json.dumps(edl, ensure_ascii=False, indent=2), encoding="utf-8"
     )
