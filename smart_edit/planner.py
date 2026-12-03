@@ -161,28 +161,73 @@ def plan_edl_semantic(
     aligned: list[dict[str, Any]],
     semantic_scores: list[dict[str, Any]],
     analyses: list[dict[str, Any]],
+    min_clip_score: float = 35.0,
+    min_shot_score: float = 40.0,
+    dedupe_seconds: float = 1.5,
 ) -> list[dict[str, Any]]:
-    """Build an EDL from CLIP similarity, with shot length following narration length."""
+    """Build an EDL with admission thresholds and low-confidence fallback."""
     by_id = {item["id"]: item for item in analyses}
+    admissible = {
+        item["id"]: item
+        for item in analyses
+        if float(item.get("semantic_max_score", 0)) >= min_clip_score
+    }
+    if not admissible:
+        admissible = by_id
     scores_by_index = {item["sentence_index"]: item["candidates"] for item in semantic_scores}
     last_end: dict[str, float] = {}
+    last_start: dict[str, float] = {}
+    last_clip: str | None = None
     shots = []
 
     for index, item in enumerate(aligned):
         duration = min(6.0, max(1.2, float(item.get("duration", 3.0))))
-        candidates = sorted(
+        all_candidates = sorted(
             scores_by_index.get(index, []), key=lambda c: c.get("score", 0), reverse=True
         )
+        candidates = [
+            c for c in all_candidates
+            if c["clip"] in admissible and float(c.get("score", 0)) >= min_shot_score
+        ]
+
         chosen = None
         for candidate in candidates:
             clip = by_id.get(candidate["clip"])
             if not clip:
                 continue
-            if candidate["start"] + 0.2 >= last_end.get(clip["id"], 0.0):
-                chosen = candidate
-                break
-        if chosen is None and candidates:
-            chosen = candidates[0]
+            clip_id = clip["id"]
+            if candidate["start"] + 0.2 < last_end.get(clip_id, 0.0):
+                continue
+            if clip_id == last_clip and abs(float(candidate["start"]) - last_start.get(clip_id, -99)) < dedupe_seconds:
+                continue
+            chosen = candidate
+            break
+
+        if chosen is None and shots:
+            previous = shots[-1]
+            clip = by_id[previous["clip"]]
+            start = float(previous["end"])
+            if start + duration > clip["duration"]:
+                start = 0.0
+            end = min(clip["duration"], start + duration)
+            shots.append(
+                {
+                    "sentence_index": index,
+                    "clip": clip["id"],
+                    "start": round(start, 2),
+                    "end": round(end, 2),
+                    "reason": "low confidence: extended previous shot",
+                    "semantic_score": 0.0,
+                    "low_confidence": True,
+                }
+            )
+            last_end[clip["id"]] = end
+            last_start[clip["id"]] = start
+            last_clip = clip["id"]
+            continue
+
+        if chosen is None:
+            chosen = all_candidates[0] if all_candidates else None
         if chosen is None:
             fallback = _fallback_edl([item], analyses)
             if not fallback:
@@ -195,13 +240,18 @@ def plan_edl_semantic(
             start = max(0.0, clip["duration"] - duration)
         end = min(clip["duration"], start + duration)
         last_end[clip["id"]] = end
+        last_start[clip["id"]] = start
+        last_clip = clip["id"]
+        score = float(chosen.get("score", 0))
         shots.append(
             {
                 "sentence_index": index,
                 "clip": clip["id"],
                 "start": round(start, 2),
                 "end": round(end, 2),
-                "reason": f"CLIP semantic score {chosen.get('score', 0):.3f}; shot follows narration length",
+                "reason": f"CLIP semantic score {score:.3f}",
+                "semantic_score": round(score, 4),
+                "low_confidence": score < min_shot_score,
             }
         )
     return shots

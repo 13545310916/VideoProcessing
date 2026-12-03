@@ -76,6 +76,9 @@ def score_sentences(
             timestamp = round(max(0.0, (frame_no - 1) * 2.0), 2)
             scores = [round(float(logits[frame_index, text_index]), 4) for text_index in range(len(texts))]
             analysis["semantic_frames"].append({"time": timestamp, "scores": scores})
+        analysis["semantic_max_score"] = round(
+            max(float(value) for frame in analysis["semantic_frames"] for value in frame["scores"]), 4
+        )
 
     for text_index, item in enumerate(aligned):
         duration = min(6.0, max(1.2, float(item.get("duration", 3.0))))

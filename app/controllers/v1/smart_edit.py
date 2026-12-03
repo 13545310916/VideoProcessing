@@ -29,6 +29,8 @@ def smart_edit_video(
     theme: Annotated[str, Form()] = "smart_edit",
     voice: Annotated[str, Form()] = "zh-CN-XiaoxiaoNeural",
     bgm_volume: Annotated[float, Form()] = 0.12,
+    min_clip_score: Annotated[float, Form()] = 35.0,
+    min_shot_score: Annotated[float, Form()] = 40.0,
 ) -> JSONResponse:
     job_id = uuid.uuid4().hex
     job_dir = UPLOAD_DIR / job_id
@@ -70,7 +72,13 @@ def smart_edit_video(
         ]
         scores = semantic.score_sentences(proxy, analyses, job_dir)
         if scores:
-            edl = planner.plan_edl_semantic(aligned, scores, analyses)
+            edl = planner.plan_edl_semantic(
+                aligned,
+                scores,
+                analyses,
+                min_clip_score=min_clip_score,
+                min_shot_score=min_shot_score,
+            )
     if edl is None:
         edl = planner.plan_edl(aligned, analyses, api_key)
     (job_dir / "edl.json").write_text(

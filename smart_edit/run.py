@@ -36,6 +36,9 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--interval", type=float, default=2.0)
     parser.add_argument("--edl-file", type=Path, help="Reuse a saved EDL without calling DeepSeek")
     parser.add_argument("--no-semantic", action="store_true", help="Disable Chinese CLIP semantic matching")
+    parser.add_argument("--min-clip-score", type=float, default=35.0)
+    parser.add_argument("--min-shot-score", type=float, default=40.0)
+    parser.add_argument("--dedupe-seconds", type=float, default=1.5)
     return parser.parse_args()
 
 
@@ -63,10 +66,6 @@ def main() -> None:
     )
     if not analyses:
         raise SystemExit("No clips found")
-    (work_dir / "analysis.json").write_text(
-        json.dumps(analyses, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-
     print("[2/5] synthesizing narration and word timings", flush=True)
     audio_path = work_dir / "narration.wav"
     boundaries = align.synthesize_with_timings(script, audio_path, voice=args.voice)
@@ -92,8 +91,18 @@ def main() -> None:
                 for item, query in zip(aligned, queries)
             ]
             scores = semantic.score_sentences(proxy, analyses, work_dir)
+            (work_dir / "analysis.json").write_text(
+                json.dumps(analyses, ensure_ascii=False, indent=2), encoding="utf-8"
+            )
             if scores:
-                edl = planner.plan_edl_semantic(aligned, scores, analyses)
+                edl = planner.plan_edl_semantic(
+                    aligned,
+                    scores,
+                    analyses,
+                    min_clip_score=args.min_clip_score,
+                    min_shot_score=args.min_shot_score,
+                    dedupe_seconds=args.dedupe_seconds,
+                )
         if edl is None:
             edl = planner.plan_edl(aligned, analyses, api_key)
     (work_dir / "edl.json").write_text(
