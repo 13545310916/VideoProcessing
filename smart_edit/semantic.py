@@ -9,6 +9,7 @@ from typing import Any
 from PIL import Image
 
 os.environ.setdefault("HF_ENDPOINT", "https://hf-mirror.com")
+os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 
 _MODEL_NAME = "OFA-Sys/chinese-clip-vit-base-patch16"
 _MODEL = None
